@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { isClosed } from "@/lib/constants";
 import { formatManila, manilaDayBounds } from "@/lib/dates";
 import { attention } from "@/lib/deals";
 import { createClient } from "@/lib/supabase/server";
@@ -8,6 +7,8 @@ type FU = { id: string; title: string; due_at: string; method: string | null; co
 type View = { id: string; scheduled_at: string; contacts: { full_name: string }; properties: { title: string } };
 type Act = { id: string; channel: string; direction: string; occurred_at: string; summary: string; contacts: { id: string; full_name: string } };
 type Deal = { id: string; reference: string; stage: string; expected_closing: string | null; contacts: { full_name: string } };
+type DashboardCounts = { contacts: number; leads: number; properties: number; matches: number; overdue: number; due_today: number; viewings: number; closed: number };
+type DealStageChange = { deal_id: string; changed_at: string };
 const WHEN = { weekday: "short", hour: "numeric", minute: "2-digit" } as const;
 const DAY = { day: "numeric", month: "short" } as const;
 
@@ -28,19 +29,10 @@ export default async function DashboardPage() {
   const now = new Date();
   const iso = now.toISOString();
   const { start, end } = manilaDayBounds(now);
-  const count = (q: PromiseLike<{ count: number | null }>) => q.then((r) => r.count ?? 0);
-  const head = { count: "exact", head: true } as const;
   const fu = "id,title,due_at,method,contacts(full_name)";
 
-  const [contacts, leads, properties, matches, overdueN, dueN, viewingsN, closedN, overdue, today, views, acts, newContacts, newProps, deals, history] = await Promise.all([
-    count(sb.from("contacts").select("id", head).is("archived_at", null)),
-    count(sb.from("contacts").select("id", head).in("status", ["New", "Contacted", "Qualified", "Active"])),
-    count(sb.from("properties").select("id", head).in("listing_status", ["Available", "Reserved", "Under Negotiation"]).is("archived_at", null)),
-    count(sb.from("property_matches").select("id", head).eq("status", "suggested")),
-    count(sb.from("follow_ups").select("id", head).eq("status", "pending").lt("due_at", iso)),
-    count(sb.from("follow_ups").select("id", head).eq("status", "pending").gte("due_at", start.toISOString()).lt("due_at", end.toISOString())),
-    count(sb.from("viewings").select("id", head).eq("status", "scheduled").gte("scheduled_at", iso)),
-    count(sb.from("deals").select("id", head).in("stage", ["Closed Won", "Move-in / Closed Won"])),
+  const [counts, overdue, today, views, acts, newContacts, newProps, deals] = await Promise.all([
+    sb.rpc("dashboard_counts", { p_now: iso, p_today_start: start.toISOString(), p_today_end: end.toISOString() }).single().returns<DashboardCounts>(),
     sb.from("follow_ups").select(fu).eq("status", "pending").lt("due_at", iso).order("due_at").limit(6).returns<FU[]>(),
     sb.from("follow_ups").select(fu).eq("status", "pending").gte("due_at", iso).lt("due_at", end.toISOString()).order("due_at").limit(6).returns<FU[]>(),
     sb.from("viewings").select("id,scheduled_at,contacts(full_name),properties(title)").eq("status", "scheduled").gte("scheduled_at", iso).order("scheduled_at").limit(5).returns<View[]>(),
@@ -48,20 +40,26 @@ export default async function DashboardPage() {
     sb.from("contacts").select("id,full_name,created_at").is("archived_at", null).order("created_at", { ascending: false }).limit(4),
     sb.from("properties").select("id,title,created_at").is("archived_at", null).order("created_at", { ascending: false }).limit(4),
     sb.from("deals").select("id,reference,stage,expected_closing,contacts(full_name)").is("archived_at", null).limit(200).returns<Deal[]>(),
-    sb.from("deal_stage_history").select("deal_id,changed_at").order("changed_at", { ascending: false }).limit(1000),
   ]);
 
-  const active = (deals.data ?? []).filter((d) => !isClosed(d.stage));
+  const active = (deals.data ?? []).filter((d) => d.stage !== "Closed Won" && d.stage !== "Move-in / Closed Won" && d.stage !== "Closed Lost");
+  const activeIds = active.map((d) => d.id);
+  // Only each active deal's most recent stage change can affect the dashboard.
+  // The previous query fetched up to 1,000 rows, including closed deals.
+  const historyRows = activeIds.length
+    ? ((await sb.rpc("dashboard_active_deal_history", { p_deal_ids: activeIds })).data as DealStageChange[] | null) ?? []
+    : [];
+  const count = counts.data ?? { contacts: 0, leads: 0, properties: 0, matches: 0, overdue: 0, due_today: 0, viewings: 0, closed: 0 };
   const lastChange = new Map<string, string>();
-  (history.data ?? []).forEach((h) => { if (!lastChange.has(h.deal_id)) lastChange.set(h.deal_id, h.changed_at); });
+  historyRows.forEach((h) => { if (!lastChange.has(h.deal_id)) lastChange.set(h.deal_id, h.changed_at); });
   const needAttention = active
     .map((d) => ({ d, why: attention(d, lastChange.get(d.id) ?? null) }))
     .filter((x): x is { d: Deal; why: string } => !!x.why)
     .slice(0, 5);
 
   const stats: [number, string][] = [
-    [contacts, "Contacts"], [leads, "Active leads"], [properties, "Active properties"], [dueN, "Due today"],
-    [viewingsN, "Upcoming viewings"], [active.length, "Active deals"], [closedN, "Closed transactions"], [matches, "Potential matches"],
+    [count.contacts, "Contacts"], [count.leads, "Active leads"], [count.properties, "Active properties"], [count.due_today, "Due today"],
+    [count.viewings, "Upcoming viewings"], [active.length, "Active deals"], [count.closed, "Closed transactions"], [count.matches, "Potential matches"],
   ];
 
   return (
@@ -72,7 +70,7 @@ export default async function DashboardPage() {
         <Rows items={overdue.data ?? []} empty="Nothing overdue. Add a contact and schedule the first follow-up." />
       </section>
       <section className="tile urgent t-count" aria-label="Overdue count">
-        <div className="num">{overdueN}</div>
+        <div className="num">{count.overdue}</div>
         <p className="sub">follow-ups waiting on you</p>
       </section>
       <section className="tile t-today" aria-labelledby="h-today">

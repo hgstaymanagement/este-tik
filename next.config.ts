@@ -17,6 +17,11 @@ const csp = [
 const nextConfig: NextConfig = {
   turbopack: { rules: { "*.css": { loaders: ["@tailwindcss/turbopack"], as: "*.css" } } },
   poweredByHeader: false,
+  async redirects() {
+    // This runs before Proxy, so visiting / does not first pay for an auth
+    // round-trip only to be redirected to the dashboard.
+    return [{ source: "/", destination: "/dashboard", permanent: false }];
+  },
   async headers() {
     return [{
       source: "/:path*",

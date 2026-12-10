@@ -140,3 +140,35 @@ main:focus { outline:none; }
   .spinner, .btn:disabled::before { animation:pulse 1.4s ease-in-out infinite; border-right-color:currentColor; }
 }
 .top .btn.small { padding-inline:12px; font-size:13px; }
+
+/* Native View Transitions: dashboard pages settle like a native app. */
+@media (prefers-reduced-motion: no-preference) {
+  ::view-transition-old(.estate-page-exit) {
+    animation:estate-page-exit 400ms cubic-bezier(0.32, 0.72, 0, 1) both;
+  }
+
+  ::view-transition-new(.estate-page-enter) {
+    animation:
+      estate-page-enter-opacity 400ms cubic-bezier(0.32, 0.72, 0, 1) both,
+      estate-page-enter-spring 400ms cubic-bezier(0.32, 0.72, 0, 1) both;
+  }
+
+  @keyframes estate-page-exit {
+    to { opacity:0; transform:scale(.98); }
+  }
+
+  @keyframes estate-page-enter-opacity {
+    from { opacity:0; }
+    to { opacity:1; }
+  }
+
+  /* A deliberately small overshoot: 8px down, 2px up, then settled. */
+  @keyframes estate-page-enter-spring {
+    from { transform:translateY(8px); }
+    72% { transform:translateY(-2px); }
+    to { transform:translateY(0); }
+  }
+}
+
+/* The transition overlay should not prevent interactions with the live page. */
+::view-transition { pointer-events:none; }

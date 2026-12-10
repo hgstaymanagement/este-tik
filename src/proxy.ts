@@ -6,5 +6,9 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|webp|ico)$).*)"],
+  // Protected pages are authoritatively checked in the dashboard layout and
+  // protected route handlers. Keep the proxy only for the login-page shortcut
+  // (signed-in visitors go straight to /dashboard) so normal page requests do
+  // not wait for a second remote auth validation.
+  matcher: ["/login"],
 };
